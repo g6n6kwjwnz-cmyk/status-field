@@ -147,3 +147,12 @@ details.sec .item:first-child { border-top: 0; }
 .fchip .ft { padding: 6px 2px 6px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .fchip button { background: none; border: 0; color: #fff; font-size: 18px; line-height: 1; padding: 4px 10px 4px 6px; }
 .frow .comp.zero { opacity: .45; }
+/* 0.14.0 photos without component stand out; status marked like the PC; send circle per reference */
+.ph.sel.nocomp:not(.on) { border-color: #f08c00; }
+.ph .tag.none { font-style: normal; font-weight: 700; color: #fff; background: rgba(240,140,0,.92); }
+.nocompn { color: #c76a00; font-weight: 700; font-size: 14px; }
+.status button.on { border-color: var(--st, var(--brand)); background: color-mix(in srgb, var(--st, var(--brand)) 22%, var(--card)); box-shadow: inset 0 0 0 2px var(--st, var(--brand)); }
+.status button small { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+.sendchk { flex: none; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--muted); background: var(--card); color: #fff; font-weight: 700; font-size: 16px; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.sendchk.on { border-color: var(--brand); background: var(--brand); }
+.box .photos { margin-bottom: 8px; }
