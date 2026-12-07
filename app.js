@@ -229,7 +229,7 @@ function showInfo(r) {
     ["Status in Excel", cur ? cur.name : "No status"],
     ["Quality (C/F)", q ? `${qualityText(r)}${q.stage ? " · " + q.stage : ""}${q.week ? " · W" + String(q.week).slice(4) + "/" + String(q.week).slice(0, 4) : ""}` : ""],
     ["Type", i.type], ["CAD level", i.cad], ["ND", i.nd], ["Material", i.material], ["Thickness", i.thickness],
-    ["Width", i.width], ["Pitch", i.pitch], ["Press", i.press], ["Weight", i.weight], ["Product", i.product], ["Parts per die", i.partsDie], ["Last change", i.lastChange],
+    ["Width", i.width], ["Pitch", i.pitch], ["Short name", i.shortName], ["Press", i.press], ["Backup press", i.press2], ["Weight", i.weight], ["Tool dimension", i.toolDim], ["Product", i.product], ["Parts per die", i.partsDie], ["Last change", i.lastChange],
   ].filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "");
   ask(`${r.thumb ? `<img class="bigthumb" src="${r.thumb}" alt="">` : ""}<table class="info">${rows.map(([k, v]) =>
     `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("")}</table>`, { cancel: "" });
