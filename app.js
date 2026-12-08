@@ -3,8 +3,9 @@
 // "Mobile Import" (modMovil) loads into the Status report.
 "use strict";
 
-const APP_VERSION = "0.13.0";
+const APP_VERSION = "0.15.0";
 const MAX_PHOTOS = 12;                 // same limit as the Status report (MAX_FOTOS_TOOL)
+const MAX_BOX_PHOTOS = 2;              // 0.14.0: C. Fixture / Material: 2 photos each (the slide box holds 2)
 const PHOTO_MAX_SIDE = 1600;           // px, enough for a slide and light to send
 const PHOTO_QUALITY = 0.85;
 
@@ -74,12 +75,17 @@ const db = (() => {
     byRef: (refId) => tx("photos", "readonly", s => req(s.index("refId").getAll(refId))),
     // kind: "tool" (Tool advance, default), "cf" (C. Fixture box) or "mat" (Material box)
     toolPhotos: async (refId) => (await tx("photos", "readonly", s => req(s.index("refId").getAll(refId)))).filter(p => !p.kind || p.kind === "tool"),
-    boxPhoto: async (refId, kind) => (await tx("photos", "readonly", s => req(s.index("refId").getAll(refId)))).find(p => p.kind === kind) || null,
+    boxPhotos: async (refId, kind) => (await tx("photos", "readonly", s => req(s.index("refId").getAll(refId)))).filter(p => p.kind === kind).sort((a, b) => String(a.id).localeCompare(String(b.id))),
   };
 })();
 
 // ---------------- State ----------------
 const state = { refs: null, drafts: new Map(), photoCounts: new Map(), current: null, author: "", project: null };
+// 0.14.0: references with a report that are NOT sent this time (the circle on the right of the card)
+const SKIP_KEY = "sf.skipSend";
+const skipSend = new Set((() => { try { const v = JSON.parse(localStorage.getItem(SKIP_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } })());
+function saveSkip() { try { localStorage.setItem(SKIP_KEY, JSON.stringify([...skipSend])); } catch { } }
+const toSend = r => hasContent(state.drafts.get(r.id), state.photoCounts.get(r.id) || 0) && !skipSend.has(r.id);
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -223,7 +229,7 @@ function showInfo(r) {
     ["Status in Excel", cur ? cur.name : "No status"],
     ["Quality (C/F)", q ? `${qualityText(r)}${q.stage ? " · " + q.stage : ""}${q.week ? " · W" + String(q.week).slice(4) + "/" + String(q.week).slice(0, 4) : ""}` : ""],
     ["Type", i.type], ["CAD level", i.cad], ["ND", i.nd], ["Material", i.material], ["Thickness", i.thickness],
-    ["Width", i.width], ["Pitch", i.pitch], ["Press", i.press], ["Weight", i.weight], ["Product", i.product], ["Parts per die", i.partsDie], ["Last change", i.lastChange],
+    ["Width", i.width], ["Pitch", i.pitch], ["Short name", i.shortName], ["Press", i.press], ["Backup press", i.press2], ["Tool weight (kg)", i.toolWeight], ["Tool dimension", i.toolDim], ["Part weight (kg)", i.weight], ["Product", i.product], ["Parts per die", i.partsDie], ["Last change", i.lastChange],
   ].filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "");
   ask(`${r.thumb ? `<img class="bigthumb" src="${r.thumb}" alt="">` : ""}<table class="info">${rows.map(([k, v]) =>
     `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("")}</table>`, { cancel: "" });
@@ -276,7 +282,16 @@ function show(view) {
 }
 
 // ---------------- References ----------------
-async function loadRefsFromFile(file) { return loadRefsFromText(await file.text()); }
+async function loadRefsFromFile(file) {
+  if (await isXlsx(file)) {                           // (0.15.0) the Excel data file itself (e.g. from an e-mail)
+    try { toast("Reading the Excel file..."); await saveRefs(await refsFromXlsx(file)); }
+    catch (e) { await ask(`<b>The Excel file could not be loaded.</b><br>${esc(e.message)}`, { cancel: "" }); }
+    return;
+  }
+  return loadRefsFromText(await file.text());
+}
+// One file -> references data (.json or .xlsx)
+async function parseRefsFile(f) { return (await isXlsx(f)) ? refsFromXlsx(f) : parseRefsText(await f.text()); }
 
 // (0.11.0) Several refs_mobile_<name>.json at once (e.g. a whole team): one list with all their references
 async function loadRefsFromFiles(files) {
@@ -284,7 +299,7 @@ async function loadRefsFromFiles(files) {
   if (files.length <= 1) return files[0] ? loadRefsFromFile(files[0]) : undefined;
   const parts = [], bad = [];
   for (const f of files) {
-    try { parts.push(parseRefsText(await f.text())); }
+    try { parts.push(await parseRefsFile(f)); }
     catch (e) { bad.push(`${esc(f.name)}: ${esc(e.message)}`); }
   }
   if (!parts.length) return ask(`<b>The files could not be loaded.</b><br>${bad.join("<br>")}`, { cancel: "" });
@@ -300,7 +315,7 @@ function mergeRefs(parts) {
     for (const r of d.refs) byId.set(r.id, Object.assign({ owner: d.owner || "" }, r));
     if (d.codes) Object.assign(codes, d.codes);
     if (d.week && String(d.week) > week) week = String(d.week);
-    if (d.owner && !owners.includes(String(d.owner))) owners.push(String(d.owner));
+    for (const o of (d.owners || (d.owner ? [d.owner] : []))) if (!owners.includes(String(o))) owners.push(String(o));
     version = Math.max(version, Number(d.version) || 0);
   }
   const m = Object.assign({}, parts[parts.length - 1]);
@@ -457,15 +472,24 @@ async function renderList() {
       <span class="dot" style="background:${st ? st.color : "transparent"}"></span>
       <div class="txt"><div class="name">${esc(refName(r))}</div>
       ${state.project === null && r.project ? `<div class="sub">${esc(r.project)}</div>` : ""}${cardLines(r)}</div>
-      ${withReport ? `<span class="badge">${np} 📷${d && d.status ? " · ●" : ""}${d && (d.comment || "").trim() ? " · ✎" : ""}</span>` : ""}`;
+      ${withReport ? `<span class="badge">${np} 📷${d && d.status ? " · ●" : ""}${d && (d.comment || "").trim() ? " · ✎" : ""}</span>
+        <button type="button" class="sendchk${skipSend.has(r.id) ? "" : " on"}" aria-label="Send this reference">${skipSend.has(r.id) ? "" : "&#10003;"}</button>` : ""}`;
     li.onclick = () => openRef(r.id);
+    const sc = li.querySelector(".sendchk");
+    if (sc) sc.onclick = e => {
+      e.stopPropagation();
+      if (skipSend.has(r.id)) skipSend.delete(r.id); else skipSend.add(r.id);
+      saveSkip();
+      renderList();
+    };
     li.querySelector(".ibtn").onclick = e => { e.stopPropagation(); showInfo(r); };
     ul.appendChild(li);
     n++;
   }
   if (!n && !(state.project === null && !q)) ul.innerHTML = `<li class="muted">No references match${nFilters() ? " the filters" : ""}.</li>`;
-  const nRep = state.refs.refs.filter(r => hasContent(state.drafts.get(r.id), state.photoCounts.get(r.id) || 0)).length;
-  $("btnExport").textContent = nRep ? `Send report (${nRep} reference${nRep > 1 ? "s" : ""})` : "Send report";
+  const nAll = state.refs.refs.filter(r => hasContent(state.drafts.get(r.id), state.photoCounts.get(r.id) || 0)).length;
+  const nRep = state.refs.refs.filter(toSend).length;
+  $("btnExport").textContent = nRep ? `Send report (${nRep} reference${nRep > 1 ? "s" : ""}${nRep < nAll ? ` of ${nAll}` : ""})` : "Send report";
   $("btnExport").disabled = !nRep;
 }
 
@@ -659,7 +683,7 @@ async function openRef(refId) {
   const cur = STATUS.find(s => s.code === Number(r.status));
   $("refSub").innerHTML = cardLines(r) + `<div class="sub">In Excel: ${cur ? esc(cur.name) : "No status"}</div>`;
   renderRefData(r);
-  renderStatus(d);
+  renderStatus(d, r);
   $("txtCom").value = d.comment || "";
   $("txtCF").value = d.cfixture || "";
   $("txtMat").value = d.material || "";
@@ -670,19 +694,24 @@ async function openRef(refId) {
   scrollTimingNow();
 }
 
-function renderStatus(d) {
+// 0.14.0: like the PC, the status of the reference is always marked: the one in Excel until another is
+// chosen. Choosing the Excel one again = no change for Excel.
+function renderStatus(d, r) {
   const g = $("statusGrid");
   g.innerHTML = "";
+  const xl = Number(r && r.status) || null;
+  const cur = Number(d.status) || xl;
   for (const s of STATUS_PICK) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = Number(d.status) === s.code ? "on" : "";
-    b.innerHTML = `<span class="dot" style="background:${s.color}"></span>${esc(s.name)}`;
+    b.className = cur === s.code ? "on" : "";
+    if (cur === s.code) b.style.setProperty("--st", s.color);
+    b.innerHTML = `<span class="dot" style="background:${s.color}"></span>${esc(s.name)}${cur === s.code && !d.status ? `<small>as in Excel</small>` : ""}`;
     b.onclick = async () => {
       const dd = await getDraft(state.current);
-      dd.status = Number(dd.status) === s.code ? null : s.code;   // tap again = do not change in Excel
+      dd.status = s.code === xl ? null : s.code;
       await saveDraft(dd);
-      renderStatus(dd);
+      renderStatus(dd, r);
     };
     g.appendChild(b);
   }
@@ -709,16 +738,17 @@ async function renderPhotos() {
   const list = (await db.toolPhotos(state.current)).sort((a, b) => a.taken.localeCompare(b.taken));
   if (photoSel.ref !== state.current) { photoSel.ref = state.current; photoSel.ids.clear(); }
   for (const id of [...photoSel.ids]) if (!list.some(p => p.id === id)) photoSel.ids.delete(id);
-  $("photoCount").textContent = `(${list.length}/${MAX_PHOTOS})`;
+  const nNo = list.filter(p => !p.component).length;
+  $("photoCount").innerHTML = `(${list.length}/${MAX_PHOTOS})${nNo ? ` <span class="nocompn">&#9888; ${nNo} without component</span>` : ""}`;
   const box = $("photos");
   for (const img of box.querySelectorAll("img")) URL.revokeObjectURL(img.src);
   box.innerHTML = "";
   for (const p of list) {
     const div = document.createElement("div");
     const on = photoSel.ids.has(p.id);
-    div.className = "ph sel" + (on ? " on" : "");
+    div.className = "ph sel" + (on ? " on" : "") + (p.component ? "" : " nocomp");
     div.innerHTML = `<img src="${URL.createObjectURL(p.blob)}" alt="">
-      <div class="tag${p.component ? "" : " none"}">${esc(p.component || "No component")}</div>
+      <div class="tag${p.component ? "" : " none"}">${p.component ? esc(p.component) : "&#9888; No component"}</div>
       <div class="tick">${on ? "&#10003;" : ""}</div>`;
     div.onclick = () => {
       if (photoSel.ids.has(p.id)) photoSel.ids.delete(p.id); else photoSel.ids.add(p.id);
@@ -835,31 +865,36 @@ async function addPhotos(files) {
   if (skipped) toast(`${skipped} photo(s) not added (maximum ${MAX_PHOTOS} per reference)`);
 }
 
-// C. Fixture / Material: one photo per box (CF PICTURE / MAT PICTURE of the Status report menu)
+// C. Fixture / Material: up to 2 photos per box (CF PICTURE / MAT PICTURE of the Status report menu).
+// 0.14.0: e.g. one of the C/F or material and one that shows the reference or the size.
 async function renderBox(kind) {
   const box = $(kind === "cf" ? "boxCF" : "boxMat");
-  const p = await db.boxPhoto(state.current, kind);
-  const old = box.querySelector("img");
-  if (old) URL.revokeObjectURL(old.src);
-  box.innerHTML = p
-    ? `<div class="ph"><img src="${URL.createObjectURL(p.blob)}" alt=""><button class="del" type="button">Remove photo</button></div>`
-    : `<div class="row"><label class="btn grow">&#128247; Photo<input type="file" accept="image/*" capture="environment" hidden></label>
-       <label class="btn grow">&#128444; Gallery<input type="file" accept="image/*" hidden></label></div>`;
-  if (p) {
-    box.querySelector(".del").onclick = async () => {
-      if (await ask("Remove this photo?", { ok: "Remove" })) { await db.del("photos", p.id); await renderBox(kind); }
-    };
-  } else {
-    for (const inp of box.querySelectorAll("input")) inp.onchange = async e => {
-      const f = e.target.files[0];
-      if (!f) return;
+  const list = await db.boxPhotos(state.current, kind);
+  for (const old of box.querySelectorAll("img")) URL.revokeObjectURL(old.src);
+  let h = list.length ? `<div class="photos">${list.map(p => `<div class="ph" data-id="${esc(p.id)}"><img src="${URL.createObjectURL(p.blob)}" alt=""><button class="del" type="button">Remove photo</button></div>`).join("")}</div>` : "";
+  if (list.length < MAX_BOX_PHOTOS)
+    h += `<div class="row"><label class="btn grow">&#128247; Photo<input type="file" accept="image/*" capture="environment" hidden></label>
+       <label class="btn grow">&#128444; Gallery<input type="file" accept="image/*" multiple hidden></label></div>
+       <p class="muted small">Up to ${MAX_BOX_PHOTOS} photos${list.length ? ` (${MAX_BOX_PHOTOS - list.length} more)` : ""}.</p>`;
+  box.innerHTML = h;
+  for (const btn of box.querySelectorAll(".del")) btn.onclick = async () => {
+    if (await ask("Remove this photo?", { ok: "Remove" })) { await db.del("photos", btn.closest(".ph").dataset.id); await renderBox(kind); }
+  };
+  for (const inp of box.querySelectorAll("input")) inp.onchange = async e => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    let n = list.length, skipped = 0;
+    for (const f of files) {
+      if (n >= MAX_BOX_PHOTOS) { skipped++; continue; }
       try {
         const blob = await shrink(f);
-        await db.put("photos", { id: `${state.current}|${kind}|${Date.now()}`, refId: state.current, kind, blob, component: "", taken: new Date(f.lastModified || Date.now()).toISOString() });
-      } catch (err) { toast("The photo could not be added"); }
-      await renderBox(kind);
-    };
-  }
+        await db.put("photos", { id: `${state.current}|${kind}|${Date.now()}|${n}`, refId: state.current, kind, blob, component: "", taken: new Date(f.lastModified || Date.now()).toISOString() });
+        n++;
+      } catch (err) { skipped++; }
+    }
+    if (skipped) toast(`${skipped} photo(s) not added (maximum ${MAX_BOX_PHOTOS})`);
+    await renderBox(kind);
+  };
 }
 
 // ---------------- Export ----------------
@@ -878,7 +913,7 @@ async function exportReport() {
     $("txtAuthor").value = state.author;
   }
   await refreshDrafts();
-  const refs = state.refs.refs.filter(r => hasContent(state.drafts.get(r.id), state.photoCounts.get(r.id) || 0));
+  const refs = state.refs.refs.filter(toSend);
   if (!refs.length) return;
 
   const noComp = [];
@@ -907,12 +942,16 @@ async function exportReport() {
       lines.push(["PHOTO", r.id, name, cell(p.component), p.taken].join("\t"));
     }
     for (const [kind, tag] of [["cf", "CFPHOTO"], ["mat", "MATPHOTO"]]) {
-      const p = await db.boxPhoto(r.id, kind);
-      if (!p) continue;
-      const name = `photos/${safe(r.id)}/${safe(r.id)}_${kind === "cf" ? "CFixture" : "Material"}_${stamp(new Date(p.taken))}.jpg`;
-      files.push({ name, data: new Uint8Array(await p.blob.arrayBuffer()) });
-      jr[kind === "cf" ? "cfixturePhoto" : "materialPhoto"] = name;
-      lines.push([tag, r.id, name, "", p.taken].join("\t"));
+      const list = await db.boxPhotos(r.id, kind);
+      let b = 0;
+      for (const p of list) {
+        b++;
+        const name = `photos/${safe(r.id)}/${safe(r.id)}_${kind === "cf" ? "CFixture" : "Material"}_${stamp(new Date(p.taken))}_${b}.jpg`;
+        files.push({ name, data: new Uint8Array(await p.blob.arrayBuffer()) });
+        const key = kind === "cf" ? "cfixturePhotos" : "materialPhotos";
+        (jr[key] = jr[key] || []).push(name);
+        lines.push([tag, r.id, name, "", p.taken].join("\t"));
+      }
     }
     json.refs.push(jr);
   }
@@ -944,7 +983,8 @@ async function exportReport() {
   const mb = (blob.size / 1048576).toFixed(1);
   const how = sent ? "" : `<br><br>Saved in <b>Downloads</b>. To send it by e-mail or Bluetooth: open <i>Files &gt; Downloads</i>, hold the file and tap <i>Share</i>.`;
   if (await ask(`<b>Report ready</b> (${fileName}, ${mb} MB).${how}<br><br>Once it has arrived, clear these ${refs.length} report(s) from the phone?`, { ok: "Clear", cancel: "Keep" })) {
-    for (const r of refs) await clearRef(r.id);
+    for (const r of refs) { await clearRef(r.id); skipSend.delete(r.id); }
+    saveSkip();
     await renderList();
   }
 }
@@ -1002,14 +1042,14 @@ async function openReport(file) {
     if (lines[0][0] !== "DTMOBILE") throw new Error("Unknown report format.");
     const unc = t => String(t || "").split("|n|").join("\n");
     const refs = new Map();
-    const get = id => { if (!refs.has(id)) refs.set(id, { id, status: "", comment: "", cf: "", mat: "", photos: [], cfPhoto: null, matPhoto: null }); return refs.get(id); };
+    const get = id => { if (!refs.has(id)) refs.set(id, { id, status: "", comment: "", cf: "", mat: "", photos: [], cfPhotos: [], matPhotos: [] }); return refs.get(id); };
     for (const c of lines.slice(1)) {
       if (c.length < 2) continue;
       const r = get(c[1]);
       if (c[0] === "REF") Object.assign(r, { status: c[2] || "", comment: unc(c[3]), cf: unc(c[4]), mat: unc(c[5]) });
       if (c[0] === "PHOTO") r.photos.push({ file: c[2], component: unc(c[3]) });
-      if (c[0] === "CFPHOTO") r.cfPhoto = c[2];
-      if (c[0] === "MATPHOTO") r.matPhoto = c[2];
+      if (c[0] === "CFPHOTO") r.cfPhotos.push(c[2]);
+      if (c[0] === "MATPHOTO") r.matPhotos.push(c[2]);
     }
     for (const u of reportUrls) URL.revokeObjectURL(u);
     reportUrls = [];
@@ -1027,14 +1067,19 @@ async function openReport(file) {
       const st = STATUS.find(s => s.code === Number(r.status));
       let ph = "";
       for (const p of r.photos) ph += `<div class="ph"><img src="${await img(p.file)}" alt=""><div class="cap">${esc(p.component || "No component")}</div></div>`;
-      const box = async (label, t, f) => (t.trim() || f) ? `<h3>${label}</h3>${t.trim() ? `<p class="pre">${esc(t)}</p>` : ""}${f ? `<div class="ph boxph"><img src="${await img(f)}" alt=""></div>` : ""}` : "";
+      const box = async (label, t, fs) => {
+        if (!t.trim() && !fs.length) return "";
+        let ims = "";
+        for (const f of fs) ims += `<div class="ph"><img src="${await img(f)}" alt=""></div>`;
+        return `<h3>${label}</h3>${t.trim() ? `<p class="pre">${esc(t)}</p>` : ""}${ims ? `<div class="photos">${ims}</div>` : ""}`;
+      };
       html += `<div class="card rep">
         <div class="rephead">${k && k.thumb ? `<img class="thumb" src="${k.thumb}" alt="">` : ""}
           <div><div class="refname">${esc(k ? refName(k) : r.id)}</div>${k ? cardLines(k) : ""}</div></div>
         <p>${st ? `<span class="pill"><span class="dot" style="background:${st.color}"></span>${esc(st.name)}</span>` : `<span class="muted small">Status not changed</span>`}</p>
         ${r.comment.trim() ? `<h3>Comments</h3><p class="pre">${esc(r.comment)}</p>` : ""}
         ${ph ? `<h3>Tool advance (${r.photos.length})</h3><div class="photos">${ph}</div>` : ""}
-        ${await box("C. Fixture", r.cf, r.cfPhoto)}${await box("Material", r.mat, r.matPhoto)}
+        ${await box("C. Fixture", r.cf, r.cfPhotos)}${await box("Material", r.mat, r.matPhotos)}
       </div>`;
     }
     $("reportBody").innerHTML = html;
@@ -1056,7 +1101,9 @@ async function openShared() {
     const name = decodeURIComponent(r.headers.get("X-File-Name") || "shared");
     const blob = await r.blob();
     const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
-    if (head[0] === 0x50 && head[1] === 0x4b) await openReport(new File([blob], name));   // "PK" = .zip report
+    const f = new File([blob], name);
+    if (await isXlsx(f)) await loadRefsFromFile(f);                                        // (0.15.0) Excel data file
+    else if (head[0] === 0x50 && head[1] === 0x4b) await openReport(f);                    // "PK" = .zip report
     else await loadRefsFromText(await blob.text());                                       // references .json
   } catch (e) {
     await ask(`<b>The shared file could not be opened.</b><br>${esc(e.message)}`, { cancel: "" });
