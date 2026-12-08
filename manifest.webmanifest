@@ -37,6 +37,10 @@
             ".txt",
             "application/zip",
             ".zip",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".xlsx",
+            "application/vnd.ms-excel.sheet.macroEnabled.12",
+            ".xlsm",
             "application/x-zip-compressed",
             "application/octet-stream",
             "*/*"

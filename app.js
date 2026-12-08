@@ -3,7 +3,7 @@
 // "Mobile Import" (modMovil) loads into the Status report.
 "use strict";
 
-const APP_VERSION = "0.14.0";
+const APP_VERSION = "0.15.0";
 const MAX_PHOTOS = 12;                 // same limit as the Status report (MAX_FOTOS_TOOL)
 const MAX_BOX_PHOTOS = 2;              // 0.14.0: C. Fixture / Material: 2 photos each (the slide box holds 2)
 const PHOTO_MAX_SIDE = 1600;           // px, enough for a slide and light to send
@@ -282,7 +282,16 @@ function show(view) {
 }
 
 // ---------------- References ----------------
-async function loadRefsFromFile(file) { return loadRefsFromText(await file.text()); }
+async function loadRefsFromFile(file) {
+  if (await isXlsx(file)) {                           // (0.15.0) the Excel data file itself (e.g. from an e-mail)
+    try { toast("Reading the Excel file..."); await saveRefs(await refsFromXlsx(file)); }
+    catch (e) { await ask(`<b>The Excel file could not be loaded.</b><br>${esc(e.message)}`, { cancel: "" }); }
+    return;
+  }
+  return loadRefsFromText(await file.text());
+}
+// One file -> references data (.json or .xlsx)
+async function parseRefsFile(f) { return (await isXlsx(f)) ? refsFromXlsx(f) : parseRefsText(await f.text()); }
 
 // (0.11.0) Several refs_mobile_<name>.json at once (e.g. a whole team): one list with all their references
 async function loadRefsFromFiles(files) {
@@ -290,7 +299,7 @@ async function loadRefsFromFiles(files) {
   if (files.length <= 1) return files[0] ? loadRefsFromFile(files[0]) : undefined;
   const parts = [], bad = [];
   for (const f of files) {
-    try { parts.push(parseRefsText(await f.text())); }
+    try { parts.push(await parseRefsFile(f)); }
     catch (e) { bad.push(`${esc(f.name)}: ${esc(e.message)}`); }
   }
   if (!parts.length) return ask(`<b>The files could not be loaded.</b><br>${bad.join("<br>")}`, { cancel: "" });
@@ -306,7 +315,7 @@ function mergeRefs(parts) {
     for (const r of d.refs) byId.set(r.id, Object.assign({ owner: d.owner || "" }, r));
     if (d.codes) Object.assign(codes, d.codes);
     if (d.week && String(d.week) > week) week = String(d.week);
-    if (d.owner && !owners.includes(String(d.owner))) owners.push(String(d.owner));
+    for (const o of (d.owners || (d.owner ? [d.owner] : []))) if (!owners.includes(String(o))) owners.push(String(o));
     version = Math.max(version, Number(d.version) || 0);
   }
   const m = Object.assign({}, parts[parts.length - 1]);
@@ -1092,7 +1101,9 @@ async function openShared() {
     const name = decodeURIComponent(r.headers.get("X-File-Name") || "shared");
     const blob = await r.blob();
     const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
-    if (head[0] === 0x50 && head[1] === 0x4b) await openReport(new File([blob], name));   // "PK" = .zip report
+    const f = new File([blob], name);
+    if (await isXlsx(f)) await loadRefsFromFile(f);                                        // (0.15.0) Excel data file
+    else if (head[0] === 0x50 && head[1] === 0x4b) await openReport(f);                    // "PK" = .zip report
     else await loadRefsFromText(await blob.text());                                       // references .json
   } catch (e) {
     await ask(`<b>The shared file could not be opened.</b><br>${esc(e.message)}`, { cancel: "" });
