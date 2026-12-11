@@ -261,7 +261,8 @@
     for (let r = 2; r <= ult; r++) {
       const v = c => cell(refs, r, c);
       const id = str(v(1)).trim();
-      if (!id || str(v(C.ACTIVE)).trim().toLowerCase() === "no") continue;
+      const act = str(v(C.ACTIVE)).trim().toLowerCase();
+      if (!id || act === "no" || act.startsWith("deleted")) continue;   // hidden or in the recycle bin (like the PC)
       const own = str(v(2)).trim() || "No owner";
       if (!owners.includes(own)) owners.push(own);
       const ref = {
