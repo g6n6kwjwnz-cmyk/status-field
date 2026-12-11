@@ -3,7 +3,7 @@
 // "Mobile Import" (modMovil) loads into the Status report.
 "use strict";
 
-const APP_VERSION = "0.15.0";
+const APP_VERSION = "0.15.1";
 const MAX_PHOTOS = 12;                 // same limit as the Status report (MAX_FOTOS_TOOL)
 const MAX_BOX_PHOTOS = 2;              // 0.14.0: C. Fixture / Material: 2 photos each (the slide box holds 2)
 const PHOTO_MAX_SIDE = 1600;           // px, enough for a slide and light to send
